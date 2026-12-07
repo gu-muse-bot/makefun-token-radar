@@ -78,7 +78,7 @@ function evidence() {
   const c2 = el('section', 'card');
   c2.appendChild(el('h2', null, 'Launch odds — fitted, tested'));
   const p2 = el('p');
-  p2.innerHTML = `A logistic model over <b>all ${R.counts.protocols} protocols</b> for whether a token is recorded, from size, 7-day growth, age without a token, chain spread and the category's own token rate. Implied value = curve value × launch odds.`;
+  p2.innerHTML = `A logistic model over <b>all ${R.counts.protocols} protocols</b> for whether a token is recorded, from size, 7-day growth, age without a token, chain spread, the category's own token rate, the token rate of the chains it runs on, and a step past two years without a token. Each added term had to improve both held-out splits to stay. Implied value = curve value × launch odds.`;
   c2.appendChild(p2);
   const m2 = el('div', 'metrics');
   for (const [b, s] of [[R.odds.cv_auc.toFixed(2), 'CV AUC'], [`${R.odds.heldout_auc[0].toFixed(2)} / ${R.odds.heldout_auc[1].toFixed(2)}`, 'held-out AUC'], [`${Math.round(R.odds.base_rate * 100)}%`, 'base rate']]) {
