@@ -11,6 +11,7 @@ import type { LaunchOdds, SizeCurve, Snapshot, SnapshotProtocol } from './value-
 import {
   ageDays,
   categoryRates,
+  chainPeerRates,
   curveValue,
   fitLaunchOdds,
   fitLogistic,
@@ -112,14 +113,15 @@ function bootstrapRankRanges(snapshot: Snapshot, candidates: SnapshotProtocol[],
     const bootCurve: SizeCurve = { ...curve, intercept: a, slope: b };
     const bootRows = Array.from({ length: all.length }, () => all[Math.floor(rand() * all.length)]!);
     const bootRates = categoryRates(bootRows);
+    const bootChains = chainPeerRates(bootRows);
     const bootGlobal = bootRows.reduce((acc, p) => acc + (hasToken(p) ? 1 : 0), 0) / bootRows.length;
     // Fit on the resample (duplicates kept: it is a bootstrap, not a subset).
     const bootModel = fitLogistic(
-      bootRows.map((p) => oddsFeatures(p, snapshot.as_of, bootRates, bootGlobal)),
+      bootRows.map((p) => oddsFeatures(p, snapshot.as_of, bootRates, bootGlobal, bootChains)),
       bootRows.map((p) => (hasToken(p) ? 1 : 0)),
       odds.model.beta,
     );
-    const bootOdds: LaunchOdds = { model: bootModel, rates: bootRates, globalRate: bootGlobal, heldoutAuc: odds.heldoutAuc, cvAuc: odds.cvAuc };
+    const bootOdds: LaunchOdds = { model: bootModel, rates: bootRates, chainRates: bootChains, globalRate: bootGlobal, heldoutAuc: odds.heldoutAuc, cvAuc: odds.cvAuc };
     void predictLogistic;
     const values = new Map(candidates.map((p) => [p.slug, impliedFor(p, bootCurve, bootOdds, snapshot.as_of)]));
     rankOrder(candidates, values).forEach((p, i) => seen.get(p.slug)!.push(i + 1));
