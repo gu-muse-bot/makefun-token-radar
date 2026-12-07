@@ -20,8 +20,10 @@ the snapshot itself, at run time:
   tested on two held-out splits and dropped — none improved both. Five-fold CV log10
   error 0.91, rank correlation 0.45.
 - **Launch odds.** A logistic model over all 758 protocols for whether a token is
-  recorded, from size, 7-day growth, age without a token, chain spread and the
-  category's own shrunk token rate. Five-fold CV AUC 0.76; held-out AUC 0.77 / 0.77.
+  recorded, from size, 7-day growth, age without a token, chain spread, the
+  category's own shrunk token rate, the shrunk token rate of the chains it runs
+  on, and a step for protocols older than two years. Five-fold CV AUC 0.78;
+  held-out AUC 0.79 / 0.80.
 
 **Implied value = curve value × launch odds.** A seeded bootstrap refits both models
 64 times and re-ranks the board; every row carries the 10th–90th percentile of its
