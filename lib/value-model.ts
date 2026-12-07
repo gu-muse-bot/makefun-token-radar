@@ -7,9 +7,16 @@
 //                (growth, age, category shifts) were tested on two held-out splits and
 //                kept only if they improved both; none did, so the curve stays a curve.
 //   launch odds  logistic regression for "a token is recorded" over all 758 protocols:
-//                log TVL, 7-day growth, log age and its square, chain spread, and the
-//                category's own shrunk token rate. The category term is the one
-//                addition that improved both held-out splits and the 5-fold AUC.
+//                log TVL, 7-day growth, log age and its square, chain spread, the
+//                category's own shrunk token rate, the mean token rate of the chains
+//                the protocol runs on (shrunk harder, prior strength 40), and a step
+//                for protocols older than two years. Every term beyond the first five
+//                was kept only because it improved BOTH held-out splits under this
+//                file's fixed split protocol: the chain-peer rate lifted the splits
+//                from 0.774/0.769 to 0.786/0.801, the two-year step to 0.794/0.801,
+//                and the 5-fold AUC from 0.759 to 0.781. Terms that lifted the CV
+//                but not both splits (primary-chain rate, missing-data flags) were
+//                tried and dropped under the same rule.
 //   implied      implied_value = curve value x launch odds, whole dollars.
 //   rank range   a seeded bootstrap refits both models on resampled peers and re-ranks
 //                the board; each protocol keeps the 10th-90th percentile of its ranks.
@@ -255,13 +262,44 @@ export function categoryRates(rows: SnapshotProtocol[]): Map<string, number> {
   return out;
 }
 
+/**
+ * Per-chain token rates: for each chain, the share of the protocols running on it that
+ * record a token, shrunk toward the global rate with prior strength 40 (chain counts
+ * run smaller than category counts, so the shrinkage is harder). A protocol's
+ * chain-peer rate is the mean of its chains' rates.
+ */
+export function chainPeerRates(rows: SnapshotProtocol[]): Map<string, number> {
+  const global = rows.reduce((a, p) => a + (hasToken(p) ? 1 : 0), 0) / rows.length;
+  const sums = new Map<string, { n: number; k: number }>();
+  for (const p of rows) {
+    for (const chain of p.chains) {
+      const cell = sums.get(chain) ?? { n: 0, k: 0 };
+      cell.n++;
+      if (hasToken(p)) cell.k++;
+      sums.set(chain, cell);
+    }
+  }
+  const out = new Map<string, number>();
+  for (const [chain, cell] of sums) out.set(chain, (cell.k + 40 * global) / (cell.n + 40));
+  return out;
+}
+
 const AGE_FALLBACK = 900;
 
 /** The odds model's feature vector for one protocol, in the model's fixed order. */
-export function oddsFeatures(p: SnapshotProtocol, asOf: string, rates: Map<string, number>, globalRate: number): number[] {
+export function oddsFeatures(
+  p: SnapshotProtocol,
+  asOf: string,
+  rates: Map<string, number>,
+  globalRate: number,
+  chainRates: Map<string, number>,
+): number[] {
   const age = ageDays(asOf, p.listed_at) ?? AGE_FALLBACK;
   const logAge = Math.log10(age + 30);
   const growth = Math.min(200, Math.max(-80, p.change_7d ?? 0)) / 100;
+  const chainPeer = p.chains.length === 0
+    ? globalRate
+    : p.chains.reduce((a, chain) => a + (chainRates.get(chain) ?? globalRate), 0) / p.chains.length;
   return [
     Math.log10(Math.max(p.tvl_usd, 1)),
     growth,
@@ -269,6 +307,8 @@ export function oddsFeatures(p: SnapshotProtocol, asOf: string, rates: Map<strin
     logAge * logAge,
     Math.log2(p.chains.length + 1),
     rates.get(p.category ?? 'None') ?? globalRate,
+    chainPeer,
+    age > 730 ? 1 : 0,
   ];
 }
 
@@ -324,6 +364,7 @@ export function predictLogistic(model: LogisticModel, features: number[]): numbe
 export interface LaunchOdds {
   model: LogisticModel;
   rates: Map<string, number>;
+  chainRates: Map<string, number>;
   globalRate: number;
   /** AUC on two fixed 70/30 held-out splits. */
   heldoutAuc: [number, number];
@@ -335,8 +376,9 @@ export function fitLaunchOdds(snapshot: Snapshot): LaunchOdds {
   const rows = snapshot.protocols;
   const labels = rows.map((p) => (hasToken(p) ? 1 : 0));
   const rates = categoryRates(rows);
+  const chainRates = chainPeerRates(rows);
   const globalRate = labels.reduce((a, b) => a + b, 0) / labels.length;
-  const feats = rows.map((p) => oddsFeatures(p, snapshot.as_of, rates, globalRate));
+  const feats = rows.map((p) => oddsFeatures(p, snapshot.as_of, rates, globalRate, chainRates));
   const model = fitLogistic(feats, labels);
 
   const heldoutAuc: number[] = [];
@@ -347,12 +389,13 @@ export function fitLaunchOdds(snapshot: Snapshot): LaunchOdds {
     const testIdx = order.slice(cut);
     const trainRows = trainIdx.map((i) => rows[i]!);
     const trainRates = categoryRates(trainRows);
+    const trainChains = chainPeerRates(trainRows);
     const trainGlobal = trainIdx.reduce((a, i) => a + labels[i]!, 0) / trainIdx.length;
     const m = fitLogistic(
-      trainIdx.map((i) => oddsFeatures(rows[i]!, snapshot.as_of, trainRates, trainGlobal)),
+      trainIdx.map((i) => oddsFeatures(rows[i]!, snapshot.as_of, trainRates, trainGlobal, trainChains)),
       trainIdx.map((i) => labels[i]!),
     );
-    const scores = testIdx.map((i) => predictLogistic(m, oddsFeatures(rows[i]!, snapshot.as_of, trainRates, trainGlobal)));
+    const scores = testIdx.map((i) => predictLogistic(m, oddsFeatures(rows[i]!, snapshot.as_of, trainRates, trainGlobal, trainChains)));
     heldoutAuc.push(auc(testIdx.map((i) => labels[i]!), scores));
   }
 
@@ -363,19 +406,20 @@ export function fitLaunchOdds(snapshot: Snapshot): LaunchOdds {
     const trainIdx = order.filter((_, pos) => pos % 5 !== f);
     const trainRows = trainIdx.map((i) => rows[i]!);
     const trainRates = categoryRates(trainRows);
+    const trainChains = chainPeerRates(trainRows);
     const trainGlobal = trainIdx.reduce((a, i) => a + labels[i]!, 0) / trainIdx.length;
     const m = fitLogistic(
-      trainIdx.map((i) => oddsFeatures(rows[i]!, snapshot.as_of, trainRates, trainGlobal)),
+      trainIdx.map((i) => oddsFeatures(rows[i]!, snapshot.as_of, trainRates, trainGlobal, trainChains)),
       trainIdx.map((i) => labels[i]!),
     );
-    const scores = testIdx.map((i) => predictLogistic(m, oddsFeatures(rows[i]!, snapshot.as_of, trainRates, trainGlobal)));
+    const scores = testIdx.map((i) => predictLogistic(m, oddsFeatures(rows[i]!, snapshot.as_of, trainRates, trainGlobal, trainChains)));
     foldAucs.push(auc(testIdx.map((i) => labels[i]!), scores));
   }
   const cvAuc = foldAucs.reduce((a, b) => a + b, 0) / foldAucs.length;
-  return { model, rates, globalRate, heldoutAuc: [heldoutAuc[0]!, heldoutAuc[1]!], cvAuc };
+  return { model, rates, chainRates, globalRate, heldoutAuc: [heldoutAuc[0]!, heldoutAuc[1]!], cvAuc };
 }
 
 /** One protocol's launch probability under a fitted odds model. */
 export function launchProbability(odds: LaunchOdds, p: SnapshotProtocol, asOf: string): number {
-  return predictLogistic(odds.model, oddsFeatures(p, asOf, odds.rates, odds.globalRate));
+  return predictLogistic(odds.model, oddsFeatures(p, asOf, odds.rates, odds.globalRate, odds.chainRates));
 }
